@@ -1,22 +1,12 @@
-// Sunset Strikers - masukan keyboard dan mouse.
-// keys menahan tombol yang sedang ditekan, pressed hanya menyala satu frame
-// tepat saat tombol mulai ditekan (untuk aksi sekali tekan seperti umpan).
+// Sunset Strikers - keyboard and mouse input.
+// Clicks are converted from screen space back into pitch coordinates,
+// undoing both the broadcast camera zoom and the perspective projection.
 
-var Input = {
-  keys: {},
-  pressed: {},
-  clicked: false,
-  clickX: 0,
-  clickY: 0
-};
+var Input = { keys: {}, pressed: {}, clicked: false, clickX: 0, clickY: 0 };
 
-// Pasang pendengar ke jendela dan kanvas. Klik diterjemahkan balik dari
-// koordinat layar ke koordinat dunia dengan membalik proyeksi perspektif,
-// jadi umpan klik mendarat persis di titik yang dilihat pemain.
 function initInput(canvas) {
   window.addEventListener('keydown', function (e) {
-    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' ||
-        e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Space') {
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'Space') {
       e.preventDefault();
     }
     if (!Input.keys[e.code]) Input.pressed[e.code] = true;
@@ -32,15 +22,19 @@ function initInput(canvas) {
     var rect = canvas.getBoundingClientRect();
     var rawX = (e.clientX - rect.left) * (CANVAS_W / rect.width);
     var rawY = (e.clientY - rect.top) * (CANVAS_H / rect.height);
-    var s = clamp((rawY - VIEW_TOP) / (VIEW_BOTTOM - VIEW_TOP), 0, 1.02);
+    // Undo the camera zoom around its focus point.
+    rawX = CamState.fx + (rawX - CamState.fx) / CamState.z;
+    rawY = CamState.fy + (rawY - CamState.fy) / CamState.z;
+    // Undo the perspective projection.
+    var s = (rawY - VIEW_TOP) / (VIEW_BOTTOM - VIEW_TOP);
+    s = s < 0 ? 0 : s > 1.02 ? 1.02 : s;
     Input.clickY = PITCH.y + Math.pow(s, 1 / VIEW_EXP) * PITCH.h;
     Input.clickX = CANVAS_W / 2 + (rawX - CANVAS_W / 2) / halfScaleAt(s);
     Input.clicked = true;
   });
 }
 
-// Arah gerak dari WASD atau tombol panah, dinormalkan supaya diagonal
-// tidak lebih cepat dari lurus.
+// Current held movement direction, diagonals normalized.
 function moveDirection() {
   var dx = 0;
   var dy = 0;
@@ -56,17 +50,15 @@ function moveDirection() {
   return { x: dx, y: dy };
 }
 
-// True hanya pada frame pertama tombol ditekan.
+// True only on the first frame a key goes down.
 function keyPressed(code) {
   return !!Input.pressed[code];
 }
 
-// Dipanggil di akhir setiap frame untuk membersihkan status sekali tekan.
 function clearPressed() {
   Input.pressed = {};
 }
 
-// Shift kiri atau kanan sedang ditahan.
 function sprintHeld() {
   return !!(Input.keys.ShiftLeft || Input.keys.ShiftRight);
 }
