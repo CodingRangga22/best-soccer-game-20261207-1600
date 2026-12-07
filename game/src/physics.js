@@ -347,7 +347,7 @@ function tryShoot(world, powerMul, special) {
 }
 
 // Starts a sliding tackle by the controlled player toward the carrier.
-// The lunge reaches up to 170px and lasts 15 frames.
+// The lunge reaches up to 205px and lasts 18 frames.
 function trySlideTackle(world) {
   const p = world.controlled;
   const c = world.carrier;
@@ -356,13 +356,13 @@ function trySlideTackle(world) {
   const dx = c.x - p.x;
   const dy = c.y - p.y;
   const d = Math.hypot(dx, dy);
-  if (d > 170 || d < 1) return false;
+  if (d > 205 || d < 1) return false;
   const tx = c.x + c.vx * 4 - p.x;
   const ty = c.y + c.vy * 4 - p.y;
   const tl = Math.hypot(tx, ty) || 1;
   p.slideDirX = tx / tl;
   p.slideDirY = ty / tl;
-  p.slideT = 15;
+  p.slideT = 18;
   return true;
 }
 

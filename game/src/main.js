@@ -322,9 +322,22 @@ function moveControlled(dt) {
   if (!p) return;
   if (Input.keys.KeyX && world.carrier === p) world.charging = true;
   if (p.slideT > 0) {
+    // Homing slide: the direction is re-aimed at the carrier's current
+    // position every frame, so the lunge tracks a moving carrier instead
+    // of travelling one fixed straight line.
+    var c = world.carrier;
+    if (c && c.team === 'away') {
+      var hx = c.x - p.x;
+      var hy = c.y - p.y;
+      var hl = Math.hypot(hx, hy);
+      if (hl > 1) {
+        p.slideDirX = hx / hl;
+        p.slideDirY = hy / hl;
+      }
+    }
     // A sliding player travels along his slide direction, out of control.
-    p.vx = p.slideDirX * 11;
-    p.vy = p.slideDirY * 11;
+    p.vx = p.slideDirX * 12.5;
+    p.vy = p.slideDirY * 12.5;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     tickSlideDown(p, dt);

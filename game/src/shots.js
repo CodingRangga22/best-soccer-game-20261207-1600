@@ -1,8 +1,5 @@
-// Sunset Strikers - deterministic screenshot scenes.
-// Used via ?shot=start|play|goal|end so the judged images are
-// identical on every load.
+// Deterministic screenshot scenes via ?shot=start|play|goal|end.
 
-// Place one player at a point with no motion and no ball.
 function placeAt(world, idx, x, y) {
   var p = world.players[idx];
   p.x = x;
@@ -12,7 +9,6 @@ function placeAt(world, idx, x, y) {
   p.hasBall = false;
 }
 
-// Prepare one named scene from a clean starting state.
 function applyShot(world, name) {
   world.shotMode = true;
   world.half = 1;
@@ -35,32 +31,37 @@ function applyShot(world, name) {
   }
 
   if (name === 'play') {
-    // A blazing strike has just been unleashed: the fire ball is in
-    // flight, the shooter trails it spent, a defender slides in too
-    // late and the away keeper dives across his goal.
     world.homeScore = 1;
     world.awayScore = 0;
     world.clock = 67;
     world.scorers = [{ name: world.players[3].name, team: 'home' }];
-    placeAt(world, 0, 110, 440);
-    placeAt(world, 1, 420, 280);
-    placeAt(world, 2, 640, 570);
-    placeAt(world, 3, 872, 418);
-    placeAt(world, 4, 1150, 470);
+
+    placeAt(world, 0, 110, 490);
+    placeAt(world, 1, 420, 354);
+    placeAt(world, 2, 640, 601);
+    placeAt(world, 3, 872, 472);
+    placeAt(world, 4, 1150, 516);
     world.players[4].diveT = 8;
-    placeAt(world, 5, 1025, 285);
-    placeAt(world, 6, 720, 470);
-    placeAt(world, 7, 948, 338);
+    placeAt(world, 5, 1025, 359);
+    placeAt(world, 6, 720, 516);
+    placeAt(world, 7, 948, 404);
     world.players[7].slideT = 8;
     world.players[7].slideDirX = -1;
+
+    world.players[2].vx = 2.2;
+    world.players[3].vx = 2.6;
+    world.players[5].vx = -1.8;
+    world.players[6].vx = -2.4;
+
     world.players[3].stamina = 0;
     world.controlled = world.players[3];
     world.carrier = null;
     world.charging = false;
     world.charge = 0;
+
     world.ball.fire = true;
     world.ball.x = 985;
-    world.ball.y = 408;
+    world.ball.y = 463;
     world.ball.z = 6;
     world.ball.vx = 14;
     world.ball.vy = -0.5;
@@ -82,23 +83,25 @@ function applyShot(world, name) {
       { name: world.players[7].name, team: 'away' },
       { name: world.players[2].name, team: 'home' }
     ];
-    placeAt(world, 0, 130, 460);
-    placeAt(world, 1, 520, 300);
-    placeAt(world, 2, 740, 560);
-    placeAt(world, 3, 980, 430);
-    placeAt(world, 4, 1150, 500);
+
+    placeAt(world, 0, 130, 507);
+    placeAt(world, 1, 520, 371);
+    placeAt(world, 2, 740, 592);
+    placeAt(world, 3, 980, 482);
+    placeAt(world, 4, 1150, 541);
     world.players[4].diveT = 10;
-    placeAt(world, 5, 1035, 320);
-    placeAt(world, 6, 830, 480);
-    placeAt(world, 7, 900, 410);
+    placeAt(world, 5, 1035, 388);
+    placeAt(world, 6, 830, 524);
+    placeAt(world, 7, 900, 465);
+
     world.carrier = null;
-    world.ball.fire = false;
     world.ball.x = 1212;
-    world.ball.y = 430;
+    world.ball.y = 482;
     world.ball.z = 0;
     world.ball.vx = 0;
     world.ball.vy = 0;
     world.ball.vz = 0;
+    world.ball.fire = false;
     return;
   }
 
@@ -116,14 +119,16 @@ function applyShot(world, name) {
       { name: world.players[6].name, team: 'away' },
       { name: world.players[3].name, team: 'home' }
     ];
-    placeAt(world, 0, 120, 428);
-    placeAt(world, 1, 380, 300);
-    placeAt(world, 2, 560, 428);
-    placeAt(world, 3, 700, 428);
-    placeAt(world, 4, 1160, 428);
-    placeAt(world, 5, 900, 300);
-    placeAt(world, 6, 720, 470);
-    placeAt(world, 7, 640, 470);
+
+    placeAt(world, 0, 120, 480);
+    placeAt(world, 1, 380, 371);
+    placeAt(world, 2, 450, 560);
+    placeAt(world, 3, 800, 430);
+    placeAt(world, 4, 1160, 480);
+    placeAt(world, 5, 900, 371);
+    placeAt(world, 6, 520, 640);
+    placeAt(world, 7, 900, 560);
+
     world.carrier = null;
     world.ball.x = PITCH_CX;
     world.ball.y = PITCH_CY;
@@ -131,12 +136,11 @@ function applyShot(world, name) {
     world.ball.vx = 0;
     world.ball.vy = 0;
     world.ball.vz = 0;
-    return;
   }
 }
 
-// Read ?shot= from the URL and apply the matching scene, if any.
 function applyShotFromLocation(world) {
-  var match = /[?&]shot=(start|play|goal|end)/.exec(window.location.search);
+  var search = window.location.search || '';
+  var match = /[?&]shot=(start|play|goal|end)(?:&|$)/.exec(search);
   if (match) applyShot(world, match[1]);
 }
