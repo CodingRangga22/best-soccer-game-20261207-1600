@@ -6,7 +6,7 @@ A 4v4 village football game at sunset, with editable club names, parody star pla
 ![Rank](https://make.fun/badge/best-soccer-game-20261207-1600/CodingRangga22/best-soccer-game-20261207-1600/rank.svg)
 ![Reward](https://make.fun/badge/best-soccer-game-20261207-1600/CodingRangga22/best-soccer-game-20261207-1600/reward.svg)
 
-Bounty page: https://make.fun/bounty/best-soccer-game-20261207-1600
+Bounty page: [best-soccer-game-20261207-1600 on make.fun](https://make.fun/bounty/best-soccer-game-20261207-1600)
 
 ## The game
 
