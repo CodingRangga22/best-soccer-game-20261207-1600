@@ -76,7 +76,11 @@ function checkOutOfBounds(world) {
     return {
       type: 'throw', team: other,
       x: Math.max(left + 30, Math.min(right - 30, b.x)),
-      y: b.y < PITCH_CY ? top + 6 : bottom - 6,
+      // The restart spot sits clearly inside the field, not on the
+      // line: a taker restarting on the line could be stripped with
+      // the ball popping straight back out at the same spot, looping
+      // the throw-in forever.
+      y: b.y < PITCH_CY ? top + 22 : bottom - 22,
       taker: null
     };
   }
@@ -115,6 +119,7 @@ function beginSetPiece(world, out) {
   world.ball.vz = 0;
   world.ball.fire = false;
   world.passTarget = null;
+  world.passFromGK = false;
   if (world.carrier) {
     world.carrier.hasBall = false;
     world.carrier = null;
@@ -147,6 +152,60 @@ function executeSetPiece(world) {
   world.ball.x = sp.x;
   world.ball.y = sp.y;
   setCarrier(world, taker);
+  // The taker held the ball through the whole set-piece setup pause,
+  // so credit him that time against the AI decision cooldown: he may
+  // pass right away instead of being forced to dribble into trouble.
+  taker.possFrames = 40;
+  if (sp.type === 'throw') {
+    // A throw-in restarts play by immediately playing the ball infield
+    // to the best-placed teammate. Nobody is left standing at the line
+    // holding the ball, so the restart cannot bounce straight back out
+    // and re-trigger the same throw-in.
+    tryPass(world, 0, PITCH_CY - taker.y);
+  }
+}
+
+// Delivers a SENJA corner as a lofted cross toward the aimed point.
+// The horizontal velocity compensates for ball friction so the ball
+// covers the full distance in T frames, and vz is chosen so gravity
+// brings the ball back to the ground at the same frame T: the cross
+// arcs up over the box and drops onto the target. While the ball is
+// high the possession gates ignore it; as it descends it becomes a
+// normal loose ball for everyone to contest.
+function deliverCorner(world, tx, ty) {
+  const sp = world.setPiece;
+  if (!sp) return;
+  const taker = sp.taker;
+  world.setPiece = null;
+  world.setTimer = 0;
+  world.cornerAim = null;
+  if (taker) {
+    taker.x = sp.x;
+    taker.y = sp.y;
+    clampToPitch(taker, 6);
+  }
+  const b = world.ball;
+  b.x = sp.x;
+  b.y = sp.y;
+  b.z = 0;
+  const dx = tx - sp.x;
+  const dy = ty - sp.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  let T = Math.round(dist / 8);
+  if (T < 26) T = 26;
+  if (T > 60) T = 60;
+  const F = BALL_FRICTION;
+  const k = (1 - F) / (1 - Math.pow(F, T));
+  b.vx = dx * k;
+  b.vy = dy * k;
+  b.vz = BALL_GRAVITY * (T - 1) / 2;
+  b.fire = false;
+  world.carrier = null;
+  world.passTarget = null;
+  world.passFromGK = false;
+  world.lastTouch = 'home';
+  if (taker) startKick(world, taker, dx / dist, dy / dist);
+  soundKick(0.8);
 }
 
 // Gives possession to a player and zeroes the ball.
@@ -154,6 +213,7 @@ function setCarrier(world, player) {
   if (world.carrier) world.carrier.hasBall = false;
   world.carrier = player;
   player.hasBall = true;
+  player.possFrames = 0;
   player.kickTimer = 0;
   world.ball.vx = 0;
   world.ball.vy = 0;
@@ -161,6 +221,7 @@ function setCarrier(world, player) {
   world.ball.z = 0;
   world.ball.fire = false;
   world.passTarget = null;
+  world.passFromGK = false;
   world.lastTouch = player.team;
   if (player.team === 'home' && player.role !== 'GK') {
     world.controlled = player;
@@ -176,6 +237,9 @@ function checkPossession(world) {
   const speed = ballSpeed(b);
   for (const p of world.players) {
     if (p === world.noCatch && world.frame < world.noCatchUntil) continue;
+    // A player on the ground (sliding recovery or tackled stumble)
+    // cannot pick the ball up.
+    if (p.downT > 0) continue;
     const isGK = p.role === 'GK';
     if (b.z > (isGK ? 52 : 24)) continue;
     let reach = PLAYER_R + BALL_R + (isGK ? -6 : 4);
@@ -187,9 +251,13 @@ function checkPossession(world) {
     const d = Math.hypot(p.x - b.x, p.y - b.y);
     if (d > reach) continue;
     if (isGK && speed > 15) {
-      // Too hot to catch: parry it back the way it came.
-      b.vx = -b.vx * 0.45;
-      b.vy = b.vy * 0.3 + (Math.random() * 2 - 1) * 4;
+      // Too hot to catch: parry it back the way it came. Senja's keeper
+      // clears it harder and wider so the rebound leaves the goalmouth
+      // instead of dropping for a tap-in.
+      const clearMul = p.team === 'home' ? 0.7 : 0.45;
+      const clearWide = p.team === 'home' ? 7 : 4;
+      b.vx = -b.vx * clearMul;
+      b.vy = b.vy * 0.3 + (Math.random() * 2 - 1) * clearWide;
       b.x = p.x + (b.x < p.x ? -1 : 1) * (reach + 2);
       world.lastTouch = p.team;
       return;
@@ -208,6 +276,11 @@ function checkTackles(world) {
   if (!c) return;
   for (const p of world.players) {
     if (p.team === c.team) continue;
+    // A player on the ground cannot strip the ball either.
+    if (p.downT > 0) {
+      p.tackleCount = 0;
+      continue;
+    }
     const dx = p.x - c.x;
     const dy = p.y - c.y;
     const d = Math.hypot(dx, dy);
@@ -238,6 +311,17 @@ function checkTackles(world) {
   }
 }
 
+// Distance from a point to a line segment, for judging how clear a
+// passing lane is.
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy || 1;
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
+}
+
 // Passes to the teammate best aligned with the requested direction.
 // Keeper distributions only go to the attacking side. The pass is paced by
 // distance so short passes arrive under control.
@@ -261,14 +345,35 @@ function tryPass(world, dirX, dirY) {
       mates = [farthest];
     }
   }
+  const isGK = passer.role === 'GK';
   let best = null;
   let bestScore = -Infinity;
   for (const m of mates) {
     const dx = m.x - passer.x;
     const dy = m.y - passer.y;
     const dist = Math.hypot(dx, dy) || 1;
-    const align = (dx / dist) * nx + (dy / dist) * ny;
-    const score = align * 2 - dist / 900;
+    let score;
+    if (isGK) {
+      // Keeper distribution: pick the OPEN man on a CLEAR lane, not
+      // simply the best aligned one. The old alignment-only choice
+      // kept feeding the same midfielder while the nearest opponent
+      // sprinted straight at the slowing ball and intercepted half
+      // of all distributions.
+      let openness = Infinity;
+      let laneClear = Infinity;
+      for (const f of world.players) {
+        if (f.team === passer.team || f.role === 'GK') continue;
+        const od = Math.hypot(f.x - m.x, f.y - m.y);
+        if (od < openness) openness = od;
+        const ld = distToSegment(f.x, f.y, passer.x, passer.y, m.x, m.y);
+        if (ld < laneClear) laneClear = ld;
+      }
+      const forwardGain = (m.x - passer.x) * attackDirOf(world, passer.team);
+      score = openness * 0.7 + laneClear * 0.9 - dist * 0.5 + forwardGain * 0.15;
+    } else {
+      const align = (dx / dist) * nx + (dy / dist) * ny;
+      score = align * 2 - dist / 900;
+    }
     if (score > bestScore) {
       bestScore = score;
       best = m;
@@ -276,13 +381,24 @@ function tryPass(world, dirX, dirY) {
   }
   if (!best) return false;
   world.passTarget = best;
+  world.passFromGK = isGK;
   passer.hasBall = false;
   world.carrier = null;
   world.lastTouch = passer.team;
   world.noCatch = passer;
   world.noCatchUntil = world.frame + 10;
-  const leadX = best.x + best.vx * 6;
-  const leadY = best.y + best.vy * 6;
+  // Lead the receiver by where he will be when the ball arrives. A
+  // keeper's long distribution is in flight far longer than the old
+  // flat 6-frame lead assumed, so estimate its flight time from the
+  // distance and the (friction-decaying) pass speed.
+  let leadFrames = 6;
+  if (isGK) {
+    const rawDist = Math.hypot(best.x - world.ball.x, best.y - world.ball.y) || 1;
+    const rawSpeed = Math.max(6.5, Math.min(PASS_SPEED, 4.5 + rawDist * 0.04));
+    leadFrames = Math.min(45, rawDist / (rawSpeed * 0.72));
+  }
+  const leadX = best.x + best.vx * leadFrames;
+  const leadY = best.y + best.vy * leadFrames;
   const dx = leadX - world.ball.x;
   const dy = leadY - world.ball.y;
   const dist = Math.hypot(dx, dy) || 1;
@@ -291,8 +407,44 @@ function tryPass(world, dirX, dirY) {
   world.ball.vy = (dy / dist) * speed;
   world.ball.z = 0;
   world.ball.vz = 0;
+  startKick(world, passer, dx / dist, dy / dist);
   soundPass();
   return true;
+}
+
+// Kick animation length in frames: at the first frame the kicking
+// leg is fully extended onto the ball (contact), then it swings
+// through and blends back into the normal run/idle cycle.
+const KICK_ANIM_FRAMES = 9;
+// The boot aims a little below the ball's centre point, so the leg
+// angles slightly downward and strikes the lower-centre of the ball.
+const KICK_FOOT_DROP = 8;
+// A fire shot's flame is rooted at the SOLE of the kicking boot, not
+// at the ball's centre: the stored origin sits this far below the
+// release point and this far back toward the shooter along the kick
+// direction. render.js anchors the trail's root tongue exactly on
+// the stored origin, so these offsets are where the fire appears.
+const FIRE_SOLE_DROP = 10;
+const FIRE_SOLE_BACK = 6;
+
+// Stores the flame origin for a fire shot at the sole of the boot
+// that struck the ball. Purely visual, like startKick.
+function setFireOrigin(world, ux, uy) {
+  world.ball.fireFromX = world.ball.x - ux * FIRE_SOLE_BACK;
+  world.ball.fireFromY = world.ball.y - uy * FIRE_SOLE_BACK + FIRE_SOLE_DROP;
+}
+
+// Starts the kicker's kick animation at the exact release frame and
+// remembers where the ball left the boot, so render.js can aim the
+// leg at that point and root the fire trail there. Purely visual:
+// it never touches ball speed, direction or timing.
+function startKick(world, p, ux, uy) {
+  if (!p) return;
+  p.kickAnimT = KICK_ANIM_FRAMES;
+  p.kickDirX = ux;
+  p.kickDirY = uy;
+  p.kickBallX = world.ball.x;
+  p.kickBallY = world.ball.y;
 }
 
 // Shared release bookkeeping for passes and shots.
@@ -331,6 +483,9 @@ function tryShoot(world, powerMul, special) {
     const flight = Math.max(4, dist / speed);
     world.ball.vz = 6 / flight;
     world.ball.fire = true;
+    // The flame trail is rooted at the sole of the boot: render.js
+    // anchors its root tongue on this stored origin.
+    setFireOrigin(world, ux, uy);
     shooter.stamina = 0;
     soundKick(1);
   } else {
@@ -342,6 +497,7 @@ function tryShoot(world, powerMul, special) {
     world.ball.vz = 30 / flight + 0.175 * flight;
     soundKick(power);
   }
+  startKick(world, shooter, ux, uy);
   world.ball.z = 0.5;
   return true;
 }
@@ -367,7 +523,12 @@ function trySlideTackle(world) {
 }
 
 // A sliding player wins the ball on contact with the carrier or with the
-// ball itself: it pops loose in the slide direction.
+// ball itself. The ball pops out on the SLIDER's side of the carrier,
+// rolling back toward him, and the slider keeps his remaining slide
+// momentum so he can run onto it. The tackled carrier stumbles (downT)
+// and is barred from re-collecting for about 30 frames: previously the
+// ball popped forward past him, the slider stopped dead, and the same
+// carrier simply picked his own ball back up ~10 frames later.
 function checkSlideContact(world) {
   const p = world.controlled;
   if (!p || p.slideT <= 0) return;
@@ -380,14 +541,14 @@ function checkSlideContact(world) {
   world.carrier = null;
   world.lastTouch = 'home';
   world.noCatch = c;
-  world.noCatchUntil = world.frame + 10;
-  world.ball.vx = p.slideDirX * 3.5;
-  world.ball.vy = p.slideDirY * 3.5;
-  world.ball.x = c.x + p.slideDirX * 30;
-  world.ball.y = c.y + p.slideDirY * 30;
+  world.noCatchUntil = world.frame + 32;
+  c.downT = 25;
+  c.tackleCount = 0;
+  world.ball.vx = -p.slideDirX * 4.2;
+  world.ball.vy = -p.slideDirY * 4.2;
+  world.ball.x = c.x - p.slideDirX * 30;
+  world.ball.y = c.y - p.slideDirY * 30;
   world.ball.z = 0;
   world.ball.vz = 0;
-  p.slideT = 0;
-  p.downT = 8;
   soundKick(0.5);
 }

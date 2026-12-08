@@ -15,8 +15,14 @@ function makePlayer(team, spec, name) {
     vy: 0,
     stamina: STAMINA_MAX,
     hasBall: false,
+    possFrames: 0,
     tackleCount: 0,
     kickTimer: 0,
+    kickAnimT: 0,
+    kickDirX: 1,
+    kickDirY: 0,
+    kickBallX: 0,
+    kickBallY: 0,
     diveT: 0,
     diveX: 0,
     diveY: 0,
@@ -28,17 +34,11 @@ function makePlayer(team, spec, name) {
 }
 
 function createWorld() {
-  // Deal the parody names out in a fresh random order, one per player.
-  const names = PLAYER_NAMES.slice();
-  for (let i = names.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const t = names[i];
-    names[i] = names[j];
-    names[j] = t;
-  }
+  // Fixed roster: each team + shirt number always gets the same name
+  // from PLAYER_ROSTER, so a player is the same person in every scene.
   const players = [];
-  HOME_FORMATION.forEach((spec, i) => players.push(makePlayer('home', spec, names[i])));
-  AWAY_FORMATION.forEach((spec, i) => players.push(makePlayer('away', spec, names[4 + i])));
+  HOME_FORMATION.forEach((spec) => players.push(makePlayer('home', spec, PLAYER_ROSTER.home[spec.number])));
+  AWAY_FORMATION.forEach((spec) => players.push(makePlayer('away', spec, PLAYER_ROSTER.away[spec.number])));
 
   const world = {
     state: 'start',
@@ -59,9 +59,12 @@ function createWorld() {
     message: '',
     winner: '',
     shotMode: false,
+    sceneScale: 1,
+    shotZoom: false,
     showControls: false,
     difficulty: 'normal',
     halfSeconds: HALF_SECONDS,
+    formation: '2-2-1',
     menuFocus: 0,
     humanActive: false,
     lastTouch: 'home',
@@ -69,6 +72,13 @@ function createWorld() {
     noCatchUntil: 0,
     passTarget: null,
     setPiece: null,
+    cornerAim: null,
+    replayBuf: [],
+    replay: null,
+    replayView: null,
+    pendingClip: null,
+    goalClips: [],
+    halfReel: null,
     setTimer: 0,
     shake: 0,
     charge: 0,
@@ -82,10 +92,56 @@ function createWorld() {
     editingName: null,
     nameBuffer: ''
   };
-  world.carrier = players[3];
-  players[3].hasBall = true;
-  world.controlled = players[3];
+  const homeFw = players.find(p => p.team === 'home' && p.role === 'FW');
+  world.carrier = homeFw;
+  homeFw.hasBall = true;
+  world.controlled = homeFw;
   return world;
+}
+
+// Apply a selectable formation to SENJA's five outfielders: roles,
+// numbers and formation spots (homeX/homeY), snapping the players onto
+// the new spots. The goalkeeper and Fajar are never touched. Because
+// kickoff resets, AI formation holding and the half-time side swap all
+// read homeX/homeY, this one function re-shapes the team everywhere.
+function applyFormation(world, key) {
+  const specs = FORMATIONS[key];
+  if (!specs) return;
+  world.formation = key;
+  const outfielders = world.players.filter(p => p.team === 'home' && p.role !== 'GK');
+  for (let i = 0; i < outfielders.length && i < specs.length; i++) {
+    const p = outfielders[i];
+    const s = specs[i];
+    p.role = s.role;
+    p.number = s.number;
+    // The name follows the shirt: the fixed roster binds name to
+    // team + number, so a re-numbered player takes the new number's name.
+    if (PLAYER_ROSTER.home[s.number]) p.name = PLAYER_ROSTER.home[s.number];
+    p.homeX = s.x;
+    p.homeY = s.y;
+    p.x = s.x;
+    p.y = s.y;
+  }
+}
+
+// The striker of a team: kickoff taker and default scorer fallback.
+function strikerOf(world, teamKey) {
+  return world.players.find(p => p.team === teamKey && p.role === 'FW') || null;
+}
+
+// The outfielder of a team nearest a point (control handoff helper).
+function nearestOutfielderTo(world, teamKey, x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const p of world.players) {
+    if (p.team !== teamKey || p.role === 'GK') continue;
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  return best;
 }
 
 function resetKickoff(world, kickoffTeamKey) {
@@ -95,6 +151,7 @@ function resetKickoff(world, kickoffTeamKey) {
     p.vx = 0;
     p.vy = 0;
     p.hasBall = false;
+    p.possFrames = 0;
     p.tackleCount = 0;
     p.kickTimer = 0;
     p.diveT = 0;
@@ -102,7 +159,7 @@ function resetKickoff(world, kickoffTeamKey) {
     p.downT = 0;
     p.stamina = STAMINA_MAX;
   }
-  const kicker = kickoffTeamKey === 'home' ? world.players[3] : world.players[7];
+  const kicker = strikerOf(world, kickoffTeamKey);
   kicker.x = PITCH_CX;
   kicker.y = PITCH_CY + (kickoffTeamKey === 'home' ? 0 : 70);
   kicker.hasBall = true;
@@ -114,10 +171,13 @@ function resetKickoff(world, kickoffTeamKey) {
   world.ball.vy = 0;
   world.ball.vz = 0;
   world.ball.fire = false;
-  world.controlled = kickoffTeamKey === 'home' ? world.players[3] : world.players[2];
+  world.controlled = kickoffTeamKey === 'home'
+    ? kicker
+    : nearestOutfielderTo(world, 'home', world.ball.x, world.ball.y);
   world.lastTouch = kickoffTeamKey;
   world.passTarget = null;
   world.setPiece = null;
+  world.cornerAim = null;
   world.setTimer = 0;
   world.charge = 0;
   world.charging = false;

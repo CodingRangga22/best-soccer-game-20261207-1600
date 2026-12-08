@@ -84,9 +84,14 @@ function aiPlayCarrier(world, p) {
     if (dx * dir > 0 && d < 110) openAhead = false;
   }
   const speed = (openAhead ? 3.6 : 2.95) * diff.speed;
-  if (distGoal < diff.shotRange) {
+  // Tempo rem: pembawa bola Fajar wajib menggiring dulu sebelum boleh
+  // melepas bola. Umpan baru boleh setelah 40 frame menguasai bola,
+  // tembakan setelah 25 frame, supaya pemain punya waktu menekan dan
+  // merebut bola alih-alih kebobolan sekejap setelah kickoff.
+  p.possFrames = (p.possFrames || 0) + 1;
+  if (distGoal < diff.shotRange && p.possFrames >= 25) {
     tryShoot(world);
-  } else if (pressDist < 46) {
+  } else if (pressDist < 46 && p.possFrames >= 40) {
     tryPass(world, dir, (GOAL_CY - p.y) * 0.002);
   } else {
     moveToward(p, gx, GOAL_CY + (p.y - GOAL_CY) * 0.55, speed);
@@ -96,31 +101,43 @@ function aiPlayCarrier(world, p) {
 
 // Rekan setim Senja versi MANUAL: tidak ada pengejar, tidak ada
 // penekan. Pembawa bola dimainkan manusia, pemain yang sedang
-// dikendalikan saat pemain aktif juga dilewati, kiper diatur fungsi
-// kiper. Sisanya hanya menjaga titik formasi yang bergeser mengikuti
-// bola, dengan lari pendukung gelandang dan penyerang saat Senja
-// sedang menguasai bola.
+// dikendalikan SELALU dilewati (dia hanya digerakkan oleh input
+// pemain di main.js), kiper diatur fungsi kiper. Sisanya hanya
+// menjaga titik formasi yang bergeser mengikuti bola, dengan lari
+// pendukung gelandang dan penyerang saat Senja sedang menguasai
+// bola.
 function updateTeammates(world) {
   const ball = world.ball;
-  const shift = (ball.x - PITCH_CX) * 0.28;
+  // Senja teammates HOLD their formation: the whole shape leans only
+  // subtly toward the ball (a small shift, not a chase), so they read
+  // as players keeping their positions while the user plays the game.
+  const shift = (ball.x - PITCH_CX) * 0.15;
   const hasBall = teamHasBall(world, 'home');
   const mates = playersOf(world, 'home');
   for (let i = 0; i < mates.length; i++) {
     const p = mates[i];
     if (p.hasBall) continue;
-    if (p === world.controlled && world.humanActive) continue;
+    if (p === world.controlled) continue;
     if (p.role === 'GK') continue;
+    if (!world.carrier && world.passFromGK && p === world.passTarget) {
+      // The keeper's distribution is on its way to this man: he goes
+      // to meet the ball instead of holding his formation spot while
+      // an opponent sprints straight at it.
+      moveToward(p, ball.x, ball.y, 2.6);
+      clampToPitch(p, PLAYER_R);
+      continue;
+    }
     let tx = p.homeX + shift;
     let ty = p.homeY;
     if (hasBall && p.role === 'MF') {
-      tx += 130 * world.dirHome;
-      ty = p.homeY + (ball.y - PITCH_CY) * 0.25;
+      tx += 60 * world.dirHome;
+      ty = p.homeY + (ball.y - PITCH_CY) * 0.18;
     }
     if (hasBall && p.role === 'FW' && world.carrier !== p) {
       if (world.dirHome > 0) {
-        tx = Math.min(PITCH.x + PITCH.w - 140, p.homeX + shift + 170);
+        tx = Math.min(PITCH.x + PITCH.w - 140, p.homeX + shift + 80);
       } else {
-        tx = Math.max(PITCH.x + 140, p.homeX + shift - 170);
+        tx = Math.max(PITCH.x + 140, p.homeX + shift - 80);
       }
     }
     moveToward(p, tx, ty, 2.6);
@@ -139,21 +156,36 @@ function updateOpponents(world) {
   const carrier = world.carrier;
   const pressers = [];
   if (carrier && carrier.team === 'home') {
-    const sorted = playersOf(world, 'away').slice();
-    sorted.sort(function (a, b) {
-      const da = Math.sqrt((a.x - carrier.x) * (a.x - carrier.x) + (a.y - carrier.y) * (a.y - carrier.y));
-      const db = Math.sqrt((b.x - carrier.x) * (b.x - carrier.x) + (b.y - carrier.y) * (b.y - carrier.y));
-      return da - db;
-    });
-    if (sorted.length > 0) pressers.push(sorted[0]);
+    // Press cap: at most two Fajar outfielders may press the carrier,
+    // and only when they are already in his neighbourhood (within
+    // ~420px). Everyone else holds his formation spot instead of the
+    // whole team converging on the carrier from anywhere on the pitch.
+    // The second presser still only joins near Fajar's goal.
     const nearGoal = Math.abs(carrier.x - attackGoalX(world, 'home')) < 380;
-    if (nearGoal && sorted.length > 1 && sorted[1].role !== 'GK') {
-      pressers.push(sorted[1]);
+    const candidates = [];
+    const awayAll = playersOf(world, 'away');
+    for (let i = 0; i < awayAll.length; i++) {
+      const p = awayAll[i];
+      if (p.role === 'GK' || p.downT > 0) continue;
+      const d = Math.sqrt((p.x - carrier.x) * (p.x - carrier.x) + (p.y - carrier.y) * (p.y - carrier.y));
+      if (d <= 420) candidates.push({ p: p, d: d });
     }
+    candidates.sort(function (a, b) { return a.d - b.d; });
+    if (candidates.length > 0) pressers.push(candidates[0].p);
+    if (nearGoal && candidates.length > 1) pressers.push(candidates[1].p);
   }
   let chaser = null;
   if (!carrier && !world.setPiece) {
-    chaser = nearestOutfielder(world, 'away', ball.x, ball.y, []);
+    if (world.passFromGK && world.passTarget && world.passTarget.team === 'away') {
+      // Fajar's keeper has distributed to this man: he goes to meet
+      // his own keeper's pass rather than holding his formation spot.
+      chaser = world.passTarget;
+    } else {
+      // A player who is down (tackled stumble) cannot chase the loose
+      // ball; the next man takes over.
+      const downed = playersOf(world, 'away').filter(function (p) { return p.downT > 0; });
+      chaser = nearestOutfielder(world, 'away', ball.x, ball.y, downed);
+    }
   }
   const mates = playersOf(world, 'away');
   for (let i = 0; i < mates.length; i++) {
@@ -161,6 +193,12 @@ function updateOpponents(world) {
     if (p.role === 'GK') continue;
     if (p === carrier) {
       aiPlayCarrier(world, p);
+      continue;
+    }
+    // A downed player stays on the ground until his stumble timer
+    // runs out (timers tick in main.js); he does not chase or press.
+    if (p.downT > 0) {
+      clampToPitch(p, PLAYER_R);
       continue;
     }
     if (p === chaser) {
@@ -197,7 +235,9 @@ function updateGoalkeepers(world) {
     if (!gk) continue;
     const goalX = ownGoalX(world, key);
     const dir = goalX === PITCH.x ? 1 : -1;
-    const diveSpeed = key === 'away' ? diff.awayGk : diff.homeGk;
+    // Senja's keeper gets a reaction bonus: he dives a touch faster
+    // than the raw difficulty number so a manual team is not helpless.
+    const diveSpeed = (key === 'away' ? diff.awayGk : diff.homeGk) * (key === 'home' ? 1.15 : 1);
     if (gk.hasBall) {
       gk.kickTimer++;
       if (gk.kickTimer > 40) {
@@ -211,17 +251,30 @@ function updateGoalkeepers(world) {
       const ballSpeed = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
       const heading = goalX === PITCH.x ? ball.vx < -4 : ball.vx > 4;
       const distGoal = Math.abs(ball.x - goalX);
-      if (heading && ballSpeed > 9 && distGoal < 205 && ball.z < 40) {
+      // Senja's keeper reads shots earlier (longer trigger range) and
+      // picks his intercept point far more accurately than Fajar's.
+      // He also reacts to slow rollers, not just firm shots, and when a
+      // loose ball is close to his goal he rushes out to smother it
+      // instead of watching it trickle over the line.
+      const diveRange = key === 'home' ? 300 : 205;
+      const aimError = key === 'home' ? 12 : 42;
+      const speedGate = key === 'home' ? 5 : 9;
+      if (key === 'home' && !world.carrier && distGoal < 120 && ball.z < 40) {
+        moveToward(gk, ball.x, ball.y, diveSpeed);
+      } else if (heading && ballSpeed > speedGate && distGoal < diveRange && ball.z < 40) {
         const frames = distGoal / Math.max(1, Math.abs(ball.vx));
-        let interceptY = ball.y + ball.vy * frames + (Math.random() * 84 - 42);
+        let interceptY = ball.y + ball.vy * frames + (Math.random() * aimError * 2 - aimError);
         if (interceptY < GOAL_TOP + 10) interceptY = GOAL_TOP + 10;
         if (interceptY > GOAL_BOTTOM - 10) interceptY = GOAL_BOTTOM - 10;
-        gk.diveX = goalX + dir * 14;
+        gk.diveX = goalX + dir * (key === 'home' ? 6 : 14);
         gk.diveY = interceptY;
         gk.diveT = 16;
         moveToward(gk, gk.diveX, gk.diveY, diveSpeed);
       } else {
-        moveToward(gk, goalX + dir * 30, PITCH_CY + (ball.y - PITCH_CY) * 0.34, 2.4);
+        const track = key === 'home' ? 0.5 : 0.34;
+        const guardSpeed = key === 'home' ? 3.2 : 2.4;
+        const guardOff = key === 'home' ? 22 : 30;
+        moveToward(gk, goalX + dir * guardOff, PITCH_CY + (ball.y - PITCH_CY) * track, guardSpeed);
       }
     }
     if (gk.x < PITCH.x - 6) gk.x = PITCH.x - 6;
